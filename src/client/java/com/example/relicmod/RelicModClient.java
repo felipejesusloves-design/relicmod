@@ -44,6 +44,8 @@ public class RelicModClient implements ClientModInitializer {
                 fog = false;
                 cdStandard = 0;
                 cdUltimate = 0;
+                cdStandardTotal = 1;
+                cdUltimateTotal = 1;
             }
             while (standardKey.wasPressed()) {
                 if (client.player != null) ClientPlayNetworking.send(new UseAbilityPayload(false));
