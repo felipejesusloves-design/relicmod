@@ -1,18 +1,16 @@
 package com.example.relicmod;
 
-import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.util.ActionResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
@@ -31,10 +29,8 @@ public class GlacialPower extends RelicItem {
     @Override
     public void applyPassive(ServerPlayerEntity player, int energy) {
         UUID playerId = player.getUuid();
-        ServerWorld world = player.getServerWorld();
-        Vec3d pos = new Vec3d(player.getX(), player.getY(), player.getZ());
+        ServerWorld world = (ServerWorld) player.getWorld();
 
-        // Névoa visual ao redor do jogador
         if (world.random.nextInt(5) == 0) {
             double offsetX = (world.random.nextDouble() - 0.5) * 2;
             double offsetZ = (world.random.nextDouble() - 0.5) * 2;
@@ -43,14 +39,14 @@ public class GlacialPower extends RelicItem {
                     1, 0, 0.1, 0, 0.01);
         }
 
-        // Slow em inimigos próximos
         for (Entity entity : world.iterateEntities()) {
             if (entity == player) continue;
             if (!(entity instanceof LivingEntity living)) continue;
             if (!living.isAlive()) continue;
 
             Vec3d entityPos = new Vec3d(entity.getX(), entity.getY(), entity.getZ());
-            if (entityPos.squaredDistanceTo(pos) <= 9.0) { // 3 blocos de raio
+            Vec3d playerPos = new Vec3d(player.getX(), player.getY(), player.getZ());
+            if (entityPos.squaredDistanceTo(playerPos) <= 9.0) {
                 living.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 40, 1, false, false));
             }
         }
@@ -68,13 +64,11 @@ public class GlacialPower extends RelicItem {
         Vec3d lookDir = player.getRotationVec(1.0f);
         Vec3d startPos = new Vec3d(player.getX(), player.getEyeY(), player.getZ());
 
-        // Lança projétil de gelo
         for (int i = 0; i < 20; i++) {
             Vec3d currentPos = startPos.add(lookDir.multiply(i * 0.8));
             BlockPos blockPos = new BlockPos((int) currentPos.x, (int) currentPos.y, (int) currentPos.z);
 
             if (world.getBlockState(blockPos).isSolidBlock(world, blockPos)) {
-                // Congela o bloco atingido
                 freezeBlock(world, blockPos);
                 break;
             }
@@ -94,20 +88,19 @@ public class GlacialPower extends RelicItem {
 
     @Override
     protected boolean useUltimate(ServerPlayerEntity player, ServerWorld world, int energy) {
-        Vec3d center = new Vec3d(player.getX(), player.getY(), player.getZ());
+        BlockPos center = new BlockPos((int) player.getX(), (int) player.getY(), (int) player.getZ());
         double radius = 10.0;
 
-        // Nevasca visual
-        VFX.spawnBlizzardUltimate(world, center, radius);
+        VFX.spawnBlizzardUltimate(world, center, (int) radius);
 
-        // Congela entidades na área
+        Vec3d playerPos = new Vec3d(player.getX(), player.getY(), player.getZ());
         for (Entity entity : world.iterateEntities()) {
             if (entity == player) continue;
             if (!(entity instanceof LivingEntity living)) continue;
             if (!living.isAlive()) continue;
 
             Vec3d entityPos = new Vec3d(entity.getX(), entity.getY(), entity.getZ());
-            if (entityPos.squaredDistanceTo(center) <= radius * radius) {
+            if (entityPos.squaredDistanceTo(playerPos) <= radius * radius) {
                 living.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 200, 3, false, false));
                 living.addStatusEffect(new StatusEffectInstance(ModEffects.FROZEN, 100, 0, false, false));
 
@@ -120,27 +113,22 @@ public class GlacialPower extends RelicItem {
         return true;
     }
 
-    /** Verifica se um bloco é gelo glacial */
     public static boolean isGlacialIce(BlockState state) {
         return state.isOf(Blocks.BLUE_ICE) || state.isOf(Blocks.PACKED_ICE);
     }
 
-    /** Quebra o gelo e libera a entidade presa */
     public static void breakIceAndFree(ServerPlayerEntity player, World world, BlockPos pos) {
         if (!TRAPPED_BLOCKS.contains(pos)) return;
 
         TRAPPED_BLOCKS.remove(pos);
         world.setBlockState(pos, Blocks.AIR.getDefaultState());
 
-        // Partículas de explosão de gelo
         ((ServerWorld) world).spawnParticles(ParticleTypes.EXPLOSION,
                 pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
                 10, 0.3, 0.3, 0.3, 0.1);
 
-        // Dano ao quebrar
-        List<Entity> entities = ((ServerWorld) world).getEntitiesByClass(Entity.class,
-                net.minecraft.util.math.Box.of(new Vec3d(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5), 2, 2, 2),
-                e -> true);
+        Box box = Box.of(new Vec3d(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5), 2, 2, 2);
+        List<Entity> entities = ((ServerWorld) world).getEntitiesByClass(Entity.class, box, e -> true);
 
         for (Entity e : entities) {
             if (e instanceof LivingEntity living && e != player) {
