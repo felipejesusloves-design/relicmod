@@ -1,7 +1,5 @@
 package com.example.relicmod;
 
-import net.fabricmc.fabric.api.networking.v1.PacketCodec;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.network.PacketByteBuf;
 import net.minecraft.network.codec.PacketCodec;
 import net.minecraft.network.packet.CustomPayload;
