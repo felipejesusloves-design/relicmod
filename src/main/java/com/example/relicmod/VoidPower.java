@@ -17,14 +17,12 @@ import java.util.*;
 public class VoidPower extends RelicItem {
 
     private static final Map<UUID, Float> ABSORPTION_HEARTS = new HashMap<>();
-    private static final Set<UUID> KILLED_MOBS = new HashSet<>();
+    private static final Set<String> KILLED_MOB_TYPES = new HashSet<>(); // MUDANÇA: String ao invés de UUID
     private static final Map<UUID, Long> LAST_DRAIN_TIME = new HashMap<>();
     private static final long DRAIN_COOLDOWN = 2000;
-    private static final Map<UUID, Long> LAST_PASSIVE_TIME = new HashMap<>();
-    private static final long PASSIVE_COOLDOWN = 10000; // 10 segundos entre aplicações de absorção
 
     public VoidPower(Settings settings) {
-        super(settings, 1200, 250); // 60s standard (era 5s), 12.5s ultimate
+        super(settings, 1200, 250); // 60s standard, 12.5s ultimate
     }
 
     public static void registerDeathListener() {
@@ -39,12 +37,11 @@ public class VoidPower extends RelicItem {
     public void applyPassive(ServerPlayerEntity player, int energy) {
         UUID playerId = player.getUuid();
 
-        // Só reaplica absorção se o efeito não estiver ativo ou estiver acabando (< 2s)
         if (ABSORPTION_HEARTS.containsKey(playerId)) {
             float hearts = ABSORPTION_HEARTS.get(playerId);
             if (hearts > 0) {
                 StatusEffectInstance current = player.getStatusEffect(StatusEffects.ABSORPTION);
-                if (current == null || current.getDuration() < 40) { // 40 ticks = 2 segundos
+                if (current == null || current.getDuration() < 40) {
                     int absorptionHP = (int) (hearts * 2);
                     player.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 200, absorptionHP - 1, false, false));
                 }
@@ -153,13 +150,13 @@ public class VoidPower extends RelicItem {
 
     public static void onMobKilled(ServerPlayerEntity player, Entity killedEntity) {
         UUID playerId = player.getUuid();
-        UUID mobId = killedEntity.getUuid();
+        String mobType = killedEntity.getType().toString(); // MUDANÇA: usa tipo ao invés de UUID
 
-        if (KILLED_MOBS.contains(mobId)) return;
-        KILLED_MOBS.add(mobId);
+        if (KILLED_MOB_TYPES.contains(mobType)) return; // MUDANÇA: verifica tipo
+        KILLED_MOB_TYPES.add(mobType);
 
-        if (KILLED_MOBS.size() > 100) {
-            Iterator<UUID> it = KILLED_MOBS.iterator();
+        if (KILLED_MOB_TYPES.size() > 100) {
+            Iterator<String> it = KILLED_MOB_TYPES.iterator();
             for (int i = 0; i < 50 && it.hasNext(); i++) {
                 it.next();
                 it.remove();
@@ -189,7 +186,7 @@ public class VoidPower extends RelicItem {
 
     private static void addAbsorptionHearts(UUID playerId, float hearts) {
         float current = ABSORPTION_HEARTS.getOrDefault(playerId, 0f);
-        float newValue = Math.min(current + hearts, 10); // Limite de 10 corações (era 20)
+        float newValue = Math.min(current + hearts, 10);
         ABSORPTION_HEARTS.put(playerId, newValue);
     }
 
