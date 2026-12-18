@@ -4,7 +4,10 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 
 public class RelicMod implements ModInitializer {
     public static final String MOD_ID = "relicmod";
@@ -24,7 +27,6 @@ public class RelicMod implements ModInitializer {
 
         ServerPlayNetworking.registerGlobalReceiver(UseAbilityPayload.ID, (payload, context) -> {
             ServerPlayerEntity player = context.player();
-            // Verificar o campo/método correto do payload
             if (payload.ultimate()) {
                 RelicData.useUltimate(player);
             } else {
@@ -41,6 +43,22 @@ public class RelicMod implements ModInitializer {
                 }
             }
             RelicItem.tickHud(server);
+            cleanupDroppedRelics(server);
         });
+    }
+
+    /** Remove relíquias que estão soltas no chão (evita duplicata com o soulbound) */
+    private static void cleanupDroppedRelics(net.minecraft.server.MinecraftServer server) {
+        if (server.getTicks() % 20 != 0) return; // Checa a cada 1 segundo
+        for (ServerWorld world : server.getWorlds()) {
+            for (net.minecraft.entity.Entity entity : world.iterateEntities()) {
+                if (entity instanceof ItemEntity itemEntity) {
+                    ItemStack stack = itemEntity.getStack();
+                    if (stack.getItem() instanceof RelicItem) {
+                        itemEntity.discard();
+                    }
+                }
+            }
+        }
     }
 }
