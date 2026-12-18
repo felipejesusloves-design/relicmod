@@ -20,9 +20,11 @@ public class VoidPower extends RelicItem {
     private static final Set<UUID> KILLED_MOBS = new HashSet<>();
     private static final Map<UUID, Long> LAST_DRAIN_TIME = new HashMap<>();
     private static final long DRAIN_COOLDOWN = 2000;
+    private static final Map<UUID, Long> LAST_PASSIVE_TIME = new HashMap<>();
+    private static final long PASSIVE_COOLDOWN = 10000; // 10 segundos entre aplicações de absorção
 
     public VoidPower(Settings settings) {
-        super(settings, 100, 250);
+        super(settings, 1200, 250); // 60s standard (era 5s), 12.5s ultimate
     }
 
     public static void registerDeathListener() {
@@ -37,12 +39,15 @@ public class VoidPower extends RelicItem {
     public void applyPassive(ServerPlayerEntity player, int energy) {
         UUID playerId = player.getUuid();
 
+        // Só reaplica absorção se o efeito não estiver ativo ou estiver acabando (< 2s)
         if (ABSORPTION_HEARTS.containsKey(playerId)) {
             float hearts = ABSORPTION_HEARTS.get(playerId);
             if (hearts > 0) {
-                int absorptionHP = (int) (hearts * 2);
-                player.removeStatusEffect(StatusEffects.ABSORPTION);
-                player.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 200, absorptionHP - 1));
+                StatusEffectInstance current = player.getStatusEffect(StatusEffects.ABSORPTION);
+                if (current == null || current.getDuration() < 40) { // 40 ticks = 2 segundos
+                    int absorptionHP = (int) (hearts * 2);
+                    player.addStatusEffect(new StatusEffectInstance(StatusEffects.ABSORPTION, 200, absorptionHP - 1, false, false));
+                }
             }
         }
 
@@ -184,7 +189,7 @@ public class VoidPower extends RelicItem {
 
     private static void addAbsorptionHearts(UUID playerId, float hearts) {
         float current = ABSORPTION_HEARTS.getOrDefault(playerId, 0f);
-        float newValue = Math.min(current + hearts, 20);
+        float newValue = Math.min(current + hearts, 10); // Limite de 10 corações (era 20)
         ABSORPTION_HEARTS.put(playerId, newValue);
     }
 
