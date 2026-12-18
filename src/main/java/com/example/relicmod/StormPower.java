@@ -1,300 +1,163 @@
 package com.example.relicmod;
 
 import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LightningEntity;
 import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.SpawnReason;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.particle.ParticleTypes;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.sound.SoundEvents;
-import net.minecraft.text.Text;
-import net.minecraft.util.ActionResult;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.EntityHitResult;
-import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
-import net.minecraft.world.World;
 
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
 
-/**
- * Poderes da Tempestade.
- *  Passiva: 3 criticos seguidos -> raios em cada golpe.
- *  Padrao: raio vertical onde voce mira.
- *  Ultimate: canaliza 2 s e solta um RELAMPAGO HORIZONTAL serrilhado
- *            (onda sonica do Warden fundida com arco eletrico).
- */
-public class StormPower {
-    public static final int COMBO_TIMEOUT = 20 * 6;
-    public static final int CHANNEL_TICKS = 20 * 2;
-    public static final double BEAM_RANGE = 30;
+public class StormPower extends RelicItem {
 
-    public static final int CRITS_NEEDED = 3;
-    private static final float PASSIVE_DAMAGE = 2.0f;
-    private static final float STANDARD_DAMAGE = 6.0f;
-    private static final float BEAM_DAMAGE = 33.0f;
+    private static final Map<UUID, Integer> COMBO_COUNT = new HashMap<>();
+    private static final Map<UUID, Long> LAST_HIT_TIME = new HashMap<>();
+    private static final long COMBO_TIMEOUT = 3000; // 3 segundos sem hit reseta combo
 
-    private static class Combo {
-        int crits;
-        boolean active;
-        int lastHit;
+    public StormPower(Settings settings) {
+        super(settings, 60, 180);
     }
 
-    private static class Channel {
-        int ticksLeft = CHANNEL_TICKS;
-    }
+    @Override
+    public void applyPassive(ServerPlayerEntity player, int energy) {
+        UUID playerId = player.getUuid();
+        ServerWorld world = player.getServerWorld();
 
-    private static final Map<UUID, Combo> COMBOS = new HashMap<>();
-    private static final Map<UUID, Channel> CHANNELS = new HashMap<>();
-
-    // ------------------------------------------------------------------ PASSIVA
-
-    public static ActionResult onAttack(PlayerEntity player, World world, Hand hand, Entity entity, EntityHitResult hit) {
-        if (!(player instanceof ServerPlayerEntity p)) return ActionResult.PASS;
-        if (!(RelicData.getRelicItem(p) instanceof Relics.Storm)) return ActionResult.PASS;
-        if (!(entity instanceof LivingEntity target) || !target.isAlive() || target.isSpectator()) return ActionResult.PASS;
-        if (p.getAttackCooldownProgress(0.5f) <= 0.9f) return ActionResult.PASS;
-
-        ServerWorld w = p.getEntityWorld();
-        Combo c = COMBOS.computeIfAbsent(p.getUuid(), k -> new Combo());
-        c.lastHit = w.getServer().getTicks();
-
-        if (c.active) {
-            bolt(w, target.getX(), target.getY(), target.getZ());
-            VFX.spawnLightningArc(w, p, target);
-            ModDamage.hit(w, target, ModDamage.STORM, p, PASSIVE_DAMAGE);
-        } else if (isCritical(p)) {
-            c.crits++;
-            if (c.crits >= CRITS_NEEDED) {
-                c.active = true;
-                c.crits = 0;
-                w.spawnParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getY() + 1, p.getZ(), 40, 0.8, 1.0, 0.8, 0.4);
-                w.spawnParticles(ParticleTypes.FIREWORK, p.getX(), p.getY() + 1, p.getZ(), 1, 0, 0, 0, 0);
-                w.playSound(null, p.getX(), p.getY(), p.getZ(), SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.PLAYERS, 0.6f, 1.5f);
-                p.sendMessage(Text.literal("Tempestade carregada: seus golpes invocam raios!"), true);
-            }
-        } else {
-            c.crits = 0;
-        }
-        return ActionResult.PASS;
-    }
-
-    private static boolean isCritical(ServerPlayerEntity p) {
-        return p.fallDistance > 0 && !p.isOnGround() && !p.isClimbing() && !p.isTouchingWater()
-                && !p.hasStatusEffect(StatusEffects.BLINDNESS) && !p.hasVehicle() && !p.isSprinting();
-    }
-
-    public static void onDamaged(ServerPlayerEntity p) {
-        Combo c = COMBOS.get(p.getUuid());
-        if (c == null) return;
-        boolean wasActive = c.active;
-        c.active = false;
-        c.crits = 0;
-        if (wasActive) p.sendMessage(Text.literal("A tempestade se desfez."), true);
-    }
-
-    public static void forget(ServerPlayerEntity p) {
-        COMBOS.remove(p.getUuid());
-        CHANNELS.remove(p.getUuid());
-    }
-
-    // ------------------------------------------------------------------ PADRAO
-
-    public static boolean standard(ServerPlayerEntity p, ServerWorld w, int energy) {
-        Vec3d pos = aimPoint(p, w, 40);
-        bolt(w, pos.x, pos.y, pos.z);
-
-        w.spawnParticles(ParticleTypes.FIREWORK, pos.x, pos.y + 1, pos.z, 1, 0, 0, 0, 0);
-        for (int i = 0; i < 16; i++) {
-            double angle = i * (Math.PI * 2 / 16);
-            w.spawnParticles(ParticleTypes.ELECTRIC_SPARK,
-                    pos.x + Math.cos(angle) * 2.0, pos.y + 0.5, pos.z + Math.sin(angle) * 2.0,
-                    3, 0.1, 0.3, 0.1, 0.1);
+        // Faíscas elétricas ao se mover
+        if (world.random.nextInt(10) == 0) {
+            double offsetX = (world.random.nextDouble() - 0.5) * 1.5;
+            double offsetZ = (world.random.nextDouble() - 0.5) * 1.5;
+            world.spawnParticles(ParticleTypes.ELECTRIC_SPARK,
+                    player.getX() + offsetX, player.getY() + 1, player.getZ() + offsetZ,
+                    1, 0, 0.05, 0, 0.01);
         }
 
-        int amp = energy >= 4 ? 1 : 0;
-        Box area = new Box(pos.x - 3, pos.y - 3, pos.z - 3, pos.x + 3, pos.y + 3, pos.z + 3);
-        for (LivingEntity e : w.getEntitiesByClass(LivingEntity.class, area, ent -> ent.isAlive() && !ent.isSpectator())) {
-            if (!e.getBoundingBox().expand(2.0, 1.0, 2.0).contains(pos)) continue;
-            if (e == p) {
-                p.addStatusEffect(new StatusEffectInstance(StatusEffects.STRENGTH, 200, amp, false, true));
-                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SPEED, 200, amp, false, true));
-                p.addStatusEffect(new StatusEffectInstance(StatusEffects.REGENERATION, 200, amp, false, true));
-            } else {
-                ModDamage.hit(w, e, ModDamage.STORM, p, STANDARD_DAMAGE);
-                VFX.spawnLightningArc(w, p, e);
-                ShadowStun.paralyze(e, 20, false);
+        // Arco elétrico passivo entre player e inimigo próximo
+        Vec3d playerPos = new Vec3d(player.getX(), player.getY() + 1, player.getZ());
+        for (Entity entity : world.iterateEntities()) {
+            if (entity == player) continue;
+            if (!(entity instanceof LivingEntity)) continue;
+            if (!entity.isAlive()) continue;
+
+            Vec3d entityPos = new Vec3d(entity.getX(), entity.getY() + 1, entity.getZ());
+            if (playerPos.squaredDistanceTo(entityPos) <= 16.0) { // 4 blocos
+                VFX.spawnLightningArc(world, playerPos, entityPos);
+                break; // Só um arco por tick
             }
         }
+
+        // Reseta combo se passou muito tempo
+        Long lastHit = LAST_HIT_TIME.get(playerId);
+        if (lastHit != null && (System.currentTimeMillis() - lastHit) > COMBO_TIMEOUT) {
+            COMBO_COUNT.put(playerId, 0);
+        }
+    }
+
+    @Override
+    protected boolean useStandard(ServerPlayerEntity player, ServerWorld world, int energy) {
+        UUID playerId = player.getUuid();
+        Vec3d playerPos = new Vec3d(player.getX(), player.getY() + 1, player.getZ());
+
+        // Chain lightning: encontra alvo mais próximo
+        Entity closestTarget = null;
+        double closestDist = Double.MAX_VALUE;
+
+        for (Entity entity : world.iterateEntities()) {
+            if (entity == player) continue;
+            if (!(entity instanceof LivingEntity)) continue;
+            if (!entity.isAlive()) continue;
+
+            Vec3d entityPos = new Vec3d(entity.getX(), entity.getY() + 1, entity.getZ());
+            double dist = playerPos.squaredDistanceTo(entityPos);
+            if (dist < closestDist && dist <= 256.0) { // 16 blocos
+                closestDist = dist;
+                closestTarget = entity;
+            }
+        }
+
+        if (closestTarget == null) {
+            player.sendMessage(net.minecraft.text.Text.literal("Nenhum alvo no alcance!"), true);
+            return false;
+        }
+
+        Vec3d targetPos = new Vec3d(closestTarget.getX(), closestTarget.getY() + 1, closestTarget.getZ());
+
+        // Raio horizontal serrilhado
+        VFX.spawnLightningArc(world, playerPos, targetPos);
+
+        // Dano baseado no combo
+        int combo = COMBO_COUNT.getOrDefault(playerId, 0);
+        float damage = 4.0f + (combo * 1.5f);
+        closestTarget.damage(world, world.getDamageSources().magic(), Math.min(damage, 15.0f));
+
+        // Atualiza combo
+        COMBO_COUNT.put(playerId, combo + 1);
+        LAST_HIT_TIME.put(playerId, System.currentTimeMillis());
+
+        // Partículas de faísca no alvo
+        world.spawnParticles(ParticleTypes.ELECTRIC_SPARK,
+                closestTarget.getX(), closestTarget.getY() + 1, closestTarget.getZ(),
+                10, 0.3, 0.3, 0.3, 0.1);
+
         return true;
     }
 
-    private static Vec3d aimPoint(ServerPlayerEntity p, ServerWorld w, double range) {
-        Vec3d eye = p.getEyePos();
-        Vec3d look = p.getRotationVec(1.0f);
-        LivingEntity best = null;
-        double bestDot = 0.985;
-        for (LivingEntity e : w.getEntitiesByClass(LivingEntity.class, p.getBoundingBox().expand(range),
-                ent -> ent != p && ent.isAlive() && !ent.isSpectator())) {
-            Vec3d to = new Vec3d(e.getX(), e.getEyeY(), e.getZ()).subtract(eye);
-            double dist = to.length();
-            if (dist > range || dist < 0.5) continue;
-            double dot = to.normalize().dotProduct(look);
-            if (dot > bestDot) {
-                BlockHitResult bHit = w.raycast(new RaycastContext(eye, e.getEyePos(),
-                        RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, p));
-                if (bHit.getType() == HitResult.Type.MISS) {
-                    best = e;
-                    bestDot = dot;
-                }
-            }
-        }
-        if (best != null) return new Vec3d(best.getX(), best.getY(), best.getZ());
-        return p.raycast(range, 1.0f, false).getPos();
-    }
-
-    // ------------------------------------------------------------------ ULTIMATE
-
-    public static boolean channel(ServerPlayerEntity p, ServerWorld w) {
-        if (CHANNELS.containsKey(p.getUuid())) return false;
-        CHANNELS.put(p.getUuid(), new Channel());
-        w.playSound(null, p.getX(), p.getY(), p.getZ(), SoundEvents.ENTITY_WARDEN_SONIC_CHARGE, SoundCategory.PLAYERS, 1.5f, 1.0f);
-        p.sendMessage(Text.literal("Canalizando a tempestade... 2 segundos."), true);
+    @Override
+    public boolean hasUltimate() {
         return true;
     }
 
-    public static void tick(MinecraftServer server) {
-        int now = server.getTicks();
+    @Override
+    protected boolean useUltimate(ServerPlayerEntity player, ServerWorld world, int energy) {
+        Vec3d playerPos = new Vec3d(player.getX(), player.getY() + 1, player.getZ());
 
-        for (Map.Entry<UUID, Combo> entry : COMBOS.entrySet()) {
-            Combo c = entry.getValue();
-            if ((c.active || c.crits > 0) && now - c.lastHit > COMBO_TIMEOUT) {
-                if (c.active) {
-                    ServerPlayerEntity p = server.getPlayerManager().getPlayer(entry.getKey());
-                    if (p != null) p.sendMessage(Text.literal("A tempestade se dissipou."), true);
-                }
-                c.active = false;
-                c.crits = 0;
+        // Relâmpago horizontal serrilhado atingindo todos os inimigos visíveis
+        List<Entity> targets = new ArrayList<>();
+        for (Entity entity : world.iterateEntities()) {
+            if (entity == player) continue;
+            if (!(entity instanceof LivingEntity)) continue;
+            if (!entity.isAlive()) continue;
+
+            Vec3d entityPos = new Vec3d(entity.getX(), entity.getY() + 1, entity.getZ());
+            if (playerPos.squaredDistanceTo(entityPos) <= 400.0) { // 20 blocos
+                targets.add(entity);
             }
         }
 
-        if (CHANNELS.isEmpty()) return;
-        Iterator<Map.Entry<UUID, Channel>> it = CHANNELS.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<UUID, Channel> entry = it.next();
-            ServerPlayerEntity p = server.getPlayerManager().getPlayer(entry.getKey());
-            Channel ch = entry.getValue();
-            if (p == null || !p.isAlive() || p.isSpectator()) { it.remove(); continue; }
+        if (targets.isEmpty()) {
+            player.sendMessage(net.minecraft.text.Text.literal("Nenhum alvo no alcance!"), true);
+            return false;
+        }
 
-            ch.ticksLeft--;
-            if (ch.ticksLeft <= 0) {
-                it.remove();
-                fireBeam(p, p.getEntityWorld());
-                continue;
+        // Cria múltiplos fios de relâmpago serrilhados
+        for (Entity target : targets) {
+            Vec3d targetPos = new Vec3d(target.getX(), target.getY() + 1, target.getZ());
+
+            // 3 fios jagged paralelos
+            for (int wire = 0; wire < 3; wire++) {
+                double offset = (wire - 1) * 0.3;
+                Vec3d startOffset = playerPos.add(offset, 0, 0);
+                Vec3d endOffset = targetPos.add(offset, 0, 0);
+                VFX.spawnLightningArc(world, startOffset, endOffset);
             }
-            if (ch.ticksLeft % 5 == 0) {
-                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 10, 2, true, false));
-            }
-            channelParticles(p, p.getEntityWorld(), ch);
-        }
-    }
 
-    private static void channelParticles(ServerPlayerEntity p, ServerWorld w, Channel ch) {
-        double angle = ch.ticksLeft * 0.6;
-        double radius = 1.3;
-        double height = 0.2 + (CHANNEL_TICKS - ch.ticksLeft) / (double) CHANNEL_TICKS * 1.4;
-        for (int k = 0; k < 2; k++) {
-            double a = angle + k * Math.PI;
-            w.spawnParticles(ParticleTypes.SCULK_SOUL,
-                    p.getX() + Math.cos(a) * radius, p.getY() + height, p.getZ() + Math.sin(a) * radius,
-                    1, 0, 0, 0, 0.0);
-        }
-        if (ch.ticksLeft % 2 == 0) {
-            w.spawnParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getY() + 1.0, p.getZ(), 6, 0.6, 0.8, 0.6, 0.3);
-        }
-    }
+            // Dano massivo
+            target.damage(world, world.getDamageSources().magic(), 12.0f);
 
-    /**
-     * RELAMPAGO HORIZONTAL: 3 fios serrilhados de arco eletrico + ondas sonicas
-     * atravessam a linha ate o primeiro bloco. Sem raio vertical no final.
-     */
-    private static void fireBeam(ServerPlayerEntity p, ServerWorld w) {
-        Vec3d look = p.getRotationVec(1.0f).normalize();
-        Vec3d start = p.getEyePos().add(look.multiply(0.5)).subtract(0, 0.2, 0);
-
-        double len = BEAM_RANGE;
-        for (double d = 0.5; d <= BEAM_RANGE; d += 0.5) {
-            Vec3d pt = start.add(look.multiply(d));
-            BlockPos bp = BlockPos.ofFloored(pt.x, pt.y, pt.z);
-            if (!w.getBlockState(bp).getCollisionShape(w, bp).isEmpty()) {
-                len = Math.max(0, d - 0.5);
-                break;
-            }
-        }
-        Vec3d end = start.add(look.multiply(len));
-
-        // direcoes perpendiculares para serrilhar o raio
-        Vec3d side = look.crossProduct(new Vec3d(0, 1, 0)).normalize();
-        if (side.lengthSquared() < 0.01) side = new Vec3d(1, 0, 0);
-        Vec3d upv = side.crossProduct(look).normalize();
-
-        // 3 fios de relampago horizontal serrilhado
-        for (int strand = 0; strand < 3; strand++) {
-            for (double d = 0; d <= len; d += 0.5) {
-                double j1 = (w.random.nextDouble() - 0.5) * 0.8;
-                double j2 = (w.random.nextDouble() - 0.5) * 0.8;
-                Vec3d pt = start.add(look.multiply(d)).add(side.multiply(j1)).add(upv.multiply(j2));
-                w.spawnParticles(ParticleTypes.ELECTRIC_SPARK, pt.x, pt.y, pt.z, 2, 0, 0, 0, 0);
-                if ((int) d % 2 == 0) {
-                    w.spawnParticles(ParticleTypes.SONIC_BOOM, pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
-                }
-            }
+            // Sonic boom visual
+            world.spawnParticles(ParticleTypes.ELECTRIC_SPARK,
+                    target.getX(), target.getY() + 1, target.getZ(),
+                    20, 0.5, 0.5, 0.5, 0.2);
         }
 
-        // impacto no fim: anel eletrico + explosao (SEM raio vertical)
-        w.spawnParticles(ParticleTypes.EXPLOSION, end.x, end.y, end.z, 4, 0.4, 0.4, 0.4, 0.1);
-        w.spawnParticles(ParticleTypes.FIREWORK, end.x, end.y, end.z, 1, 0, 0, 0, 0);
-        for (int i = 0; i < 20; i++) {
-            double a = i * (Math.PI * 2 / 20);
-            w.spawnParticles(ParticleTypes.ELECTRIC_SPARK,
-                    end.x + Math.cos(a) * 1.5, end.y, end.z + Math.sin(a) * 1.5,
-                    2, 0.1, 0.2, 0.1, 0.15);
-        }
-        w.playSound(null, p.getX(), p.getY(), p.getZ(), SoundEvents.ENTITY_WARDEN_SONIC_BOOM, SoundCategory.PLAYERS, 3.0f, 1.0f);
-        w.playSound(null, end.x, end.y, end.z, SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, SoundCategory.PLAYERS, 1.5f, 1.2f);
+        // Reset combo após ultimate
+        COMBO_COUNT.put(player.getUuid(), 0);
 
-        // dano: atravessa todos os seres na linha
-        Box sweep = new Box(start, end).expand(3.0);
-        for (LivingEntity e : w.getEntitiesByClass(LivingEntity.class, sweep,
-                ent -> ent != p && ent.isAlive() && !ent.isSpectator())) {
-            Box bb = e.getBoundingBox().expand(1.0);
-            if (bb.contains(start) || bb.raycast(start, end).isPresent()) {
-                ModDamage.hit(w, e, ModDamage.STORM_BEAM, p, BEAM_DAMAGE);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ utilidades
-
-    private static void bolt(ServerWorld w, double x, double y, double z) {
-        LightningEntity bolt = EntityType.LIGHTNING_BOLT.create(w, SpawnReason.TRIGGERED);
-        if (bolt == null) return;
-        bolt.setPosition(x, y, z);
-        bolt.setCosmetic(true);
-        w.spawnEntity(bolt);
+        return true;
     }
 }
