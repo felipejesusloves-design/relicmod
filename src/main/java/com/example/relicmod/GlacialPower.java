@@ -1,389 +1,163 @@
 package com.example.relicmod;
 
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.network.packet.s2c.play.BlockUpdateS2CPacket;
-import net.minecraft.particle.BlockStateParticleEffect;
 import net.minecraft.particle.ParticleTypes;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.sound.SoundCategory;
-import net.minecraft.sound.SoundEvents;
-import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 
-public class GlacialPower {
-    public static final int MAX_LEVEL = 4;
-    public static final int CRITS_PER_LEVEL = 2;
-    public static final int DECAY_TICKS = 50;
-    public static final double FREEZE_RANGE = 15;
-    public static final int ICE_TICKS = 40;
-    public static final int BLIZZARD_TICKS = 20 * 15;
-    public static final double BLIZZARD_RADIUS = 8.5;
-    public static final double BLIZZARD_HALF_HEIGHT = 6;
+public class GlacialPower extends RelicItem {
 
-    private static class Frost {
-        int level;
-        int crits;
-        int timer = DECAY_TICKS;
-        UUID attacker;
+    private static final Set<BlockPos> TRAPPED_BLOCKS = new HashSet<>();
+    private static final Map<UUID, Long> LAST_FREEZE_TIME = new HashMap<>();
+    private static final long FREEZE_COOLDOWN = 1000;
+
+    public GlacialPower(Settings settings) {
+        super(settings, 80, 200);
     }
 
-    private static class Ice {
-        final ServerWorld world;
-        int ticksLeft = ICE_TICKS;
-        final List<BlockPos> fake = new ArrayList<>();
-        Ice(ServerWorld world) { this.world = world; }
-    }
+    @Override
+    public void applyPassive(ServerPlayerEntity player, int energy) {
+        UUID playerId = player.getUuid();
+        ServerWorld world = player.getServerWorld();
+        Vec3d pos = new Vec3d(player.getX(), player.getY(), player.getZ());
 
-    private static class Blizzard {
-        int ticksLeft = BLIZZARD_TICKS;
-    }
-
-    private static final Map<UUID, Frost> FROST = new HashMap<>();
-    private static final Map<UUID, Ice> ICE = new HashMap<>();
-    private static final Map<UUID, Blizzard> BLIZZARDS = new HashMap<>();
-    private static final Map<UUID, Integer> HUD_STATE = new HashMap<>();
-    private static final Map<BlockPos, UUID> TRAPPED_BLOCKS = new ConcurrentHashMap<>();
-
-    public static ActionResult onAttack(PlayerEntity player, World world, Hand hand, Entity entity, EntityHitResult hit) {
-        if (!(player instanceof ServerPlayerEntity p)) return ActionResult.PASS;
-        if (!(RelicData.getRelicItem(p) instanceof Relics.Glacial)) return ActionResult.PASS;
-        if (!(entity instanceof LivingEntity target) || !target.isAlive() || target.isSpectator()) return ActionResult.PASS;
-        if (p.getAttackCooldownProgress(0.5f) <= 0.9f) return ActionResult.PASS;
-        if (!isCritical(p)) return ActionResult.PASS;
-
-        Frost f = FROST.get(target.getUuid());
-        if (f == null) {
-            f = new Frost();
-            FROST.put(target.getUuid(), f);
+        // Névoa visual ao redor do jogador
+        if (world.random.nextInt(5) == 0) {
+            double offsetX = (world.random.nextDouble() - 0.5) * 2;
+            double offsetZ = (world.random.nextDouble() - 0.5) * 2;
+            world.spawnParticles(ParticleTypes.SNOWFLAKE,
+                    player.getX() + offsetX, player.getY() + 1, player.getZ() + offsetZ,
+                    1, 0, 0.1, 0, 0.01);
         }
-        f.attacker = p.getUuid();
-        f.crits++;
-        if (f.crits >= CRITS_PER_LEVEL) {
-            f.crits = 0;
-            applyLevel(target, f, Math.min(MAX_LEVEL, f.level + 1));
-        }
-        return ActionResult.PASS;
-    }
 
-    private static boolean isCritical(ServerPlayerEntity p) {
-        return p.fallDistance > 0 && !p.isOnGround() && !p.isClimbing() && !p.isTouchingWater()
-                && !p.hasStatusEffect(StatusEffects.BLINDNESS) && !p.hasVehicle() && !p.isSprinting();
-    }
+        // Slow em inimigos próximos
+        for (Entity entity : world.iterateEntities()) {
+            if (entity == player) continue;
+            if (!(entity instanceof LivingEntity living)) continue;
+            if (!living.isAlive()) continue;
 
-    private static void applyLevel(LivingEntity target, Frost f, int newLevel) {
-        boolean up = newLevel > f.level;
-        f.level = newLevel;
-        f.timer = DECAY_TICKS;
-        refreshEffect(target, f);
-        if (up && target.getEntityWorld() instanceof ServerWorld w) {
-            w.spawnParticles(ParticleTypes.SNOWFLAKE, target.getX(), target.getY() + target.getHeight() / 2, target.getZ(), 15, 0.4, 0.6, 0.4, 0.05);
-            w.playSound(null, target.getX(), target.getY(), target.getZ(), SoundEvents.BLOCK_GLASS_BREAK, SoundCategory.PLAYERS, 0.5f, 1.8f);
+            Vec3d entityPos = new Vec3d(entity.getX(), entity.getY(), entity.getZ());
+            if (entityPos.squaredDistanceTo(pos) <= 9.0) { // 3 blocos de raio
+                living.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 40, 1, false, false));
+            }
         }
     }
 
-    private static void refreshEffect(LivingEntity target, Frost f) {
-        target.removeStatusEffect(ModEffects.FROZEN);
-        if (f.level > 0) {
-            target.addStatusEffect(new StatusEffectInstance(ModEffects.FROZEN, DECAY_TICKS + 30, f.level - 1, false, true, true));
+    @Override
+    protected boolean useStandard(ServerPlayerEntity player, ServerWorld world, int energy) {
+        UUID playerId = player.getUuid();
+        long now = System.currentTimeMillis();
+
+        Long lastTime = LAST_FREEZE_TIME.get(playerId);
+        if (lastTime != null && (now - lastTime) < FREEZE_COOLDOWN) return false;
+        LAST_FREEZE_TIME.put(playerId, now);
+
+        Vec3d lookDir = player.getRotationVec(1.0f);
+        Vec3d startPos = new Vec3d(player.getX(), player.getEyeY(), player.getZ());
+
+        // Lança projétil de gelo
+        for (int i = 0; i < 20; i++) {
+            Vec3d currentPos = startPos.add(lookDir.multiply(i * 0.8));
+            BlockPos blockPos = new BlockPos((int) currentPos.x, (int) currentPos.y, (int) currentPos.z);
+
+            if (world.getBlockState(blockPos).isSolidBlock(world, blockPos)) {
+                // Congela o bloco atingido
+                freezeBlock(world, blockPos);
+                break;
+            }
+
+            world.spawnParticles(ParticleTypes.SNOWFLAKE,
+                    currentPos.x, currentPos.y, currentPos.z,
+                    3, 0.05, 0.05, 0.05, 0.02);
         }
-    }
 
-    private static void clear(LivingEntity target) {
-        target.removeStatusEffect(ModEffects.FROZEN);
-        target.setFrozenTicks(0);
-    }
-
-    private static List<LivingEntity> freezeTargets(ServerPlayerEntity p, ServerWorld w) {
-        Box area = p.getBoundingBox().expand(FREEZE_RANGE);
-        return w.getEntitiesByClass(LivingEntity.class, area, e -> {
-            if (e == p || !e.isAlive() || e.isSpectator()) return false;
-            if (ICE.containsKey(e.getUuid())) return false;
-            Frost f = FROST.get(e.getUuid());
-            return f != null && f.level > 0 && e.squaredDistanceTo(p) <= FREEZE_RANGE * FREEZE_RANGE;
-        });
-    }
-
-    public static boolean standard(ServerPlayerEntity p, ServerWorld w) {
-        List<LivingEntity> targets = freezeTargets(p, w);
-        if (targets.isEmpty()) {
-            p.sendMessage(Text.literal("Nenhum alvo com Congelamento ao alcance."), true);
-            return false;
-        }
-        for (LivingEntity e : targets) freeze(p, w, e);
         return true;
     }
 
-    private static void freeze(ServerPlayerEntity p, ServerWorld w, LivingEntity e) {
-        Frost f = FROST.get(e.getUuid());
-        if (f == null) return;
-        ModDamage.hit(w, e, ModDamage.FROST, p, 3.0f * f.level);
-        if (!e.isAlive()) return;
-
-        Ice ice = new Ice(w);
-        showIce(w, e, ice);
-        ICE.put(e.getUuid(), ice);
-        ShadowStun.paralyze(e, ICE_TICKS, false);
-
-        w.playSound(null, e.getX(), e.getY(), e.getZ(), SoundEvents.BLOCK_GLASS_BREAK, SoundCategory.PLAYERS, 1.0f, 0.6f);
-        w.spawnParticles(ParticleTypes.SNOWFLAKE, e.getX(), e.getY() + e.getHeight() / 2, e.getZ(), 40, 0.5, 0.7, 0.5, 0.1);
-    }
-
-    private static void showIce(ServerWorld w, LivingEntity e, Ice ice) {
-        Box b = e.getBoundingBox().expand(0.05);
-        int x0 = MathHelper.floor(b.minX), x1 = MathHelper.floor(b.maxX);
-        int y0 = MathHelper.floor(b.minY), y1 = MathHelper.floor(b.maxY);
-        int z0 = MathHelper.floor(b.minZ), z1 = MathHelper.floor(b.maxZ);
-        for (int x = x0; x <= x1; x++) {
-            for (int y = y0; y <= y1; y++) {
-                for (int z = z0; z <= z1; z++) {
-                    if (ice.fake.size() >= 48) break;
-                    BlockPos pos = new BlockPos(x, y, z);
-                    if (w.getBlockState(pos).isAir()) {
-                        ice.fake.add(pos);
-                        TRAPPED_BLOCKS.put(pos, e.getUuid());
-                    }
-                }
-            }
-        }
-        sendBlocks(w, ice.fake, true);
-    }
-
-    private static void sendBlocks(ServerWorld w, List<BlockPos> list, boolean iceBlocks) {
-        for (ServerPlayerEntity pl : w.getPlayers()) {
-            for (BlockPos pos : list) {
-                if (pl.squaredDistanceTo(pos.getX(), pos.getY(), pos.getZ()) > 64 * 64) continue;
-                if (iceBlocks) pl.networkHandler.sendPacket(new BlockUpdateS2CPacket(pos, Blocks.ICE.getDefaultState()));
-                else pl.networkHandler.sendPacket(new BlockUpdateS2CPacket(w, pos));
-            }
-        }
-    }
-
-    public static void breakIceAndFree(ServerWorld world, BlockPos pos, ServerPlayerEntity attacker) {
-        UUID trappedUuid = TRAPPED_BLOCKS.remove(pos);
-        if (trappedUuid != null) {
-            Entity target = world.getEntity(trappedUuid);
-            if (target instanceof LivingEntity livingTarget) {
-                livingTarget.damage(world, world.getDamageSources().playerAttack(attacker), 4.0f);
-                livingTarget.removeStatusEffect(ModEffects.FROZEN);
-                livingTarget.setFrozenTicks(0);
-                world.spawnParticles(ParticleTypes.EXPLOSION, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 15, 0.3, 0.3, 0.3, 0.1);
-                world.playSound(null, pos, SoundEvents.BLOCK_GLASS_BREAK, SoundCategory.PLAYERS, 1.0f, 0.8f);
-                thawNow(target);
-            }
-        }
-        world.breakBlock(pos, true, attacker);
-    }
-
-    public static boolean isGlacialIce(ServerWorld world, BlockPos pos) {
-        return TRAPPED_BLOCKS.containsKey(pos);
-    }
-
-    private static void thaw(Entity e, Ice ice) {
-        sendBlocks(ice.world, ice.fake, false);
-        for (BlockPos pos : ice.fake) {
-            TRAPPED_BLOCKS.remove(pos);
-        }
-        if (e != null) {
-            ShadowStun.release(e);
-            ice.world.spawnParticles(new BlockStateParticleEffect(ParticleTypes.BLOCK, Blocks.ICE.getDefaultState()),
-                    e.getX(), e.getY() + e.getHeight() / 2, e.getZ(), 40, 0.4, 0.6, 0.4, 0.1);
-            ice.world.playSound(null, e.getX(), e.getY(), e.getZ(), SoundEvents.BLOCK_GLASS_BREAK, SoundCategory.PLAYERS, 1.0f, 1.0f);
-        }
-    }
-
-    private static void thawNow(Entity e) {
-        Ice ice = ICE.remove(e.getUuid());
-        if (ice != null) thaw(e, ice);
-    }
-
-    public static void onDamaged(LivingEntity entity, DamageSource source) {
-        if (ICE.isEmpty() || !ICE.containsKey(entity.getUuid())) return;
-        if (source.isOf(ModDamage.FROST)) return;
-        if (!(source.getAttacker() instanceof PlayerEntity)) return;
-        thawNow(entity);
-    }
-
-    public static boolean blizzard(ServerPlayerEntity p, ServerWorld w) {
-        if (BLIZZARDS.containsKey(p.getUuid())) {
-            p.sendMessage(Text.literal("Sua nevasca já está ativa."), true);
-            return false;
-        }
-        BLIZZARDS.put(p.getUuid(), new Blizzard());
-        VFX.spawnBlizzardUltimate(w, p.getBlockPos(), (int) BLIZZARD_RADIUS);
-        p.sendMessage(Text.literal("Nevasca ativada: 15 segundos."), true);
+    @Override
+    public boolean hasUltimate() {
         return true;
     }
 
-    private static boolean inside(ServerPlayerEntity owner, LivingEntity e) {
-        double dx = e.getX() - owner.getX();
-        double dz = e.getZ() - owner.getZ();
-        return dx * dx + dz * dz <= BLIZZARD_RADIUS * BLIZZARD_RADIUS
-                && Math.abs(e.getY() - owner.getY()) <= BLIZZARD_HALF_HEIGHT;
+    @Override
+    protected boolean useUltimate(ServerPlayerEntity player, ServerWorld world, int energy) {
+        Vec3d center = new Vec3d(player.getX(), player.getY(), player.getZ());
+        double radius = 10.0;
+
+        // Nevasca visual
+        VFX.spawnBlizzardUltimate(world, center, radius);
+
+        // Congela entidades na área
+        for (Entity entity : world.iterateEntities()) {
+            if (entity == player) continue;
+            if (!(entity instanceof LivingEntity living)) continue;
+            if (!living.isAlive()) continue;
+
+            Vec3d entityPos = new Vec3d(entity.getX(), entity.getY(), entity.getZ());
+            if (entityPos.squaredDistanceTo(center) <= radius * radius) {
+                living.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 200, 3, false, false));
+                living.addStatusEffect(new StatusEffectInstance(ModEffects.FROZEN, 100, 0, false, false));
+
+                world.spawnParticles(ParticleTypes.SNOWFLAKE,
+                        entity.getX(), entity.getY() + 1, entity.getZ(),
+                        20, 0.5, 0.5, 0.5, 0.1);
+            }
+        }
+
+        return true;
     }
 
-    private static boolean inFog(ServerPlayerEntity pl) {
-        MinecraftServer server = pl.getEntityWorld().getServer();
-        for (UUID ownerId : BLIZZARDS.keySet()) {
-            if (ownerId.equals(pl.getUuid())) continue;
-            ServerPlayerEntity owner = server.getPlayerManager().getPlayer(ownerId);
-            if (owner != null && owner.getEntityWorld() == pl.getEntityWorld() && inside(owner, pl)) return true;
-        }
-        return false;
+    /** Verifica se um bloco é gelo glacial */
+    public static boolean isGlacialIce(BlockState state) {
+        return state.isOf(Blocks.BLUE_ICE) || state.isOf(Blocks.PACKED_ICE);
     }
 
-    public static void tick(MinecraftServer server) {
-        int now = server.getTicks();
+    /** Quebra o gelo e libera a entidade presa */
+    public static void breakIceAndFree(ServerPlayerEntity player, World world, BlockPos pos) {
+        if (!TRAPPED_BLOCKS.contains(pos)) return;
 
-        if (!FROST.isEmpty()) {
-            Iterator<Map.Entry<UUID, Frost>> it = FROST.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<UUID, Frost> entry = it.next();
-                Frost f = entry.getValue();
-                Entity e = findEntity(server, entry.getKey());
-                if (!(e instanceof LivingEntity le) || !le.isAlive()) { it.remove(); continue; }
+        TRAPPED_BLOCKS.remove(pos);
+        world.setBlockState(pos, Blocks.AIR.getDefaultState());
 
-                f.timer--;
-                if (f.timer <= 0) {
-                    if (f.level > 1) {
-                        f.level--;
-                        f.crits = 0;
-                        f.timer = DECAY_TICKS;
-                        refreshEffect(le, f);
-                    } else {
-                        clear(le);
-                        it.remove();
-                        continue;
-                    }
-                }
-                if (f.level > 0) {
-                    le.setFrozenTicks(Math.min(139, 35 * f.level));
-                    if (now % 20 == 0 && le.getEntityWorld() instanceof ServerWorld lw) {
-                        lw.spawnParticles(ParticleTypes.SNOWFLAKE, le.getX(), le.getY() + le.getHeight() / 2, le.getZ(), 3 * f.level, 0.3, 0.5, 0.3, 0.02);
-                        ModDamage.hit(lw, le, ModDamage.FROST, player(server, f.attacker), (float) f.level);
-                    }
-                }
-            }
-        }
+        // Partículas de explosão de gelo
+        ((ServerWorld) world).spawnParticles(ParticleTypes.EXPLOSION,
+                pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                10, 0.3, 0.3, 0.3, 0.1);
 
-        if (!ICE.isEmpty()) {
-            Iterator<Map.Entry<UUID, Ice>> it = ICE.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<UUID, Ice> entry = it.next();
-                Ice ice = entry.getValue();
-                Entity e = findEntity(server, entry.getKey());
-                ice.ticksLeft--;
-                if (e == null || !e.isAlive() || ice.ticksLeft <= 0) {
-                    thaw(e != null && e.isAlive() ? e : null, ice);
-                    it.remove();
-                }
-            }
-        }
+        // Dano ao quebrar
+        List<Entity> entities = ((ServerWorld) world).getEntitiesByClass(Entity.class,
+                net.minecraft.util.math.Box.of(new Vec3d(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5), 2, 2, 2),
+                e -> true);
 
-        if (!BLIZZARDS.isEmpty()) {
-            Iterator<Map.Entry<UUID, Blizzard>> it = BLIZZARDS.entrySet().iterator();
-            while (it.hasNext()) {
-                Map.Entry<UUID, Blizzard> entry = it.next();
-                ServerPlayerEntity owner = server.getPlayerManager().getPlayer(entry.getKey());
-                Blizzard bz = entry.getValue();
-                if (owner == null || !owner.isAlive() || owner.isSpectator()) { it.remove(); continue; }
-
-                bz.ticksLeft--;
-                if (bz.ticksLeft <= 0) {
-                    it.remove();
-                    owner.sendMessage(Text.literal("A nevasca acabou."), true);
-                    continue;
-                }
-                ServerWorld w = owner.getEntityWorld();
-                if (bz.ticksLeft % 2 == 0) {
-                    w.spawnParticles(ParticleTypes.SNOWFLAKE, owner.getX(), owner.getY() + 3, owner.getZ(), 40, BLIZZARD_RADIUS * 0.7, 2.5, BLIZZARD_RADIUS * 0.7, 0.05);
-                }
-                if (bz.ticksLeft % 20 == 0) {
-                    Box box = new Box(owner.getX() - BLIZZARD_RADIUS, owner.getY() - BLIZZARD_HALF_HEIGHT, owner.getZ() - BLIZZARD_RADIUS,
-                            owner.getX() + BLIZZARD_RADIUS, owner.getY() + BLIZZARD_HALF_HEIGHT, owner.getZ() + BLIZZARD_RADIUS);
-                    for (LivingEntity e : w.getEntitiesByClass(LivingEntity.class, box, e -> e != owner && e.isAlive() && !e.isSpectator())) {
-                        if (!inside(owner, e)) continue;
-                        Frost f = FROST.get(e.getUuid());
-                        if (f == null) { f = new Frost(); FROST.put(e.getUuid(), f); }
-                        f.attacker = owner.getUuid();
-                        applyLevel(e, f, Math.min(MAX_LEVEL, f.level + 1));
-                        if (e instanceof MobEntity) {
-                            e.addStatusEffect(new StatusEffectInstance(StatusEffects.BLINDNESS, 40, 0, false, false));
-                        }
-                    }
-                }
-            }
-        }
-
-        if (now % 5 == 0) {
-            for (ServerPlayerEntity pl : server.getPlayerManager().getPlayerList()) {
-                boolean can = false;
-                if (pl.isAlive() && RelicData.getRelicItem(pl) instanceof Relics.Glacial
-                        && EnergyData.get(pl) >= 0 && RelicItem.standardReady(pl)) {
-                    can = !freezeTargets(pl, pl.getEntityWorld()).isEmpty();
-                }
-                boolean fog = inFog(pl);
-                int state = (can ? 1 : 0) | (fog ? 2 : 0);
-                Integer last = HUD_STATE.get(pl.getUuid());
-                int before = last == null ? 0 : last;
-                if (state != before) {
-                    ServerPlayNetworking.send(pl, new GlacialHudPayload(can, fog));
-                    HUD_STATE.put(pl.getUuid(), state);
-                }
+        for (Entity e : entities) {
+            if (e instanceof LivingEntity living && e != player) {
+                living.damage((ServerWorld) world, world.getDamageSources().magic(), 4.0f);
+                living.removeStatusEffect(ModEffects.FROZEN);
             }
         }
     }
 
-    public static void forget(ServerPlayerEntity p) {
-        BLIZZARDS.remove(p.getUuid());
-        HUD_STATE.remove(p.getUuid());
-    }
+    private void freezeBlock(ServerWorld world, BlockPos pos) {
+        if (world.getBlockState(pos).isAir()) {
+            world.setBlockState(pos, Blocks.BLUE_ICE.getDefaultState());
+            TRAPPED_BLOCKS.add(pos);
 
-    public static void release(Entity e) {
-        thawNow(e);
-        FROST.remove(e.getUuid());
-    }
-
-    public static void releaseAll(MinecraftServer server) {
-        FROST.clear();
-        ICE.clear();
-        BLIZZARDS.clear();
-        HUD_STATE.clear();
-        TRAPPED_BLOCKS.clear();
-    }
-
-    private static ServerPlayerEntity player(MinecraftServer server, UUID id) {
-        return id == null ? null : server.getPlayerManager().getPlayer(id);
-    }
-
-    private static Entity findEntity(MinecraftServer server, UUID id) {
-        for (ServerWorld w : server.getWorlds()) {
-            Entity e = w.getEntity(id);
-            if (e != null) return e;
+            world.spawnParticles(ParticleTypes.SNOWFLAKE,
+                    pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                    15, 0.3, 0.3, 0.3, 0.05);
         }
-        return null;
     }
 }
