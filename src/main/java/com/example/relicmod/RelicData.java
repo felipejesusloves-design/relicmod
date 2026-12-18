@@ -11,7 +11,6 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.Identifier;
 
 public class RelicData {
-    /** Guarda o id da relíquia do jogador. Persiste no save e sobrevive à morte. */
     public static final AttachmentType<String> RELIC = AttachmentRegistry.create(
             Identifier.of(RelicMod.MOD_ID, "relic"),
             builder -> builder.persistent(Codec.STRING).copyOnDeath());
@@ -39,7 +38,6 @@ public class RelicData {
         return ItemStack.EMPTY;
     }
 
-    /** Dá a relíquia se o jogador não tiver. */
     public static void ensureRelic(ServerPlayerEntity p) {
         Item relic = getRelicItem(p);
         if (!(relic instanceof RelicItem)) return;
@@ -48,7 +46,6 @@ public class RelicData {
         }
     }
 
-    /** Remove relíquias do inventário (para não dropar na morte). */
     public static void removeRelics(ServerPlayerEntity p) {
         PlayerInventory inv = p.getInventory();
         for (int i = 0; i < inv.size(); i++) {
@@ -56,7 +53,6 @@ public class RelicData {
         }
     }
 
-    /** Troca a relíquia do jogador por outra. */
     public static void changeRelic(ServerPlayerEntity p, RelicItem newRelic) {
         removeRelics(p);
         setRelicId(p, Registries.ITEM.getId(newRelic).toString());
