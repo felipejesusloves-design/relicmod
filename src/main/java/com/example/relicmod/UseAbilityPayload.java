@@ -8,8 +8,8 @@ import net.minecraft.util.Identifier;
 public record UseAbilityPayload(boolean ultimate) implements CustomPayload {
     public static final Id<UseAbilityPayload> ID = new Id<>(Identifier.of(RelicMod.MOD_ID, "use_ability"));
     public static final PacketCodec<PacketByteBuf, UseAbilityPayload> CODEC = PacketCodec.of(
-            (buf, payload) -> buf.writeBoolean(payload.ultimate()),
-            buf -> new UseAbilityPayload(buf.readBoolean())
+            (buffer, abilityPayload) -> buffer.writeBoolean(abilityPayload.ultimate()),
+            buffer -> new UseAbilityPayload(buffer.readBoolean())
     );
 
     @Override
