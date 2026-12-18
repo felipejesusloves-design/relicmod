@@ -1,89 +1,114 @@
 package com.example.relicmod;
 
-import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.command.CommandSource;
-import net.minecraft.registry.Registries;
+import net.minecraft.item.Item;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 
-import java.util.List;
-import java.util.Random;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
 
-/**
- * Comandos (somente operadores):
- *   /relic set <igneous|glacial|shadow|storm>
- *   /relic random
- *   /energy set <-5 a 5>
- *   /energy get
- */
 public class RelicCommand {
-    private static final Random RANDOM = new Random();
 
-    private static List<String> names() {
-        return ModItems.RELICS.stream()
-                .map(r -> Registries.ITEM.getId(r).getPath().replace("_relic", ""))
-                .toList();
-    }
+    private static final List<String> AVAILABLE_RELICS = Arrays.asList(
+            "void", "shadow"
+    );
 
     public static void register() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             dispatcher.register(CommandManager.literal("relic")
-                .requires(CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK))
-                .then(CommandManager.literal("set")
-                    .then(CommandManager.argument("tipo", StringArgumentType.word())
-                        .suggests((ctx, builder) -> CommandSource.suggestMatching(names(), builder))
-                        .executes(ctx -> setRelic(ctx.getSource(), StringArgumentType.getString(ctx, "tipo")))))
-                .then(CommandManager.literal("random")
-                    .executes(ctx -> randomRelic(ctx.getSource()))));
-
-            dispatcher.register(CommandManager.literal("energy")
-                .requires(CommandManager.requirePermissionLevel(CommandManager.GAMEMASTERS_CHECK))
-                .then(CommandManager.literal("set")
-                    .then(CommandManager.argument("valor", IntegerArgumentType.integer(EnergyData.MIN, EnergyData.MAX))
-                        .executes(ctx -> setEnergy(ctx.getSource(), IntegerArgumentType.getInteger(ctx, "valor")))))
-                .then(CommandManager.literal("get")
-                    .executes(ctx -> getEnergy(ctx.getSource()))));
+                    .requires(source -> source.hasPermissionLevel(2))
+                    .then(CommandManager.literal("set")
+                            .then(CommandManager.argument("player", StringArgumentType.word())
+                                    .suggests(RelicCommand::suggestPlayers)
+                                    .then(CommandManager.argument("relic", StringArgumentType.word())
+                                            .suggests(RelicCommand::suggestRelics)
+                                            .executes(RelicCommand::setRelic))))
+                    .then(CommandManager.literal("random")
+                            .executes(RelicCommand::randomRelic))
+                    .then(CommandManager.literal("list")
+                            .executes(RelicCommand::listRelics)));
         });
     }
 
-    private static int setRelic(ServerCommandSource source, String name) throws CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        for (RelicItem relic : ModItems.RELICS) {
-            String n = Registries.ITEM.getId(relic).getPath().replace("_relic", "");
-            if (n.equalsIgnoreCase(name)) {
-                RelicData.changeRelic(player, relic);
-                source.sendFeedback(() -> Text.literal("Sua relíquia agora é: ").append(relic.getName()), false);
-                return 1;
-            }
+    private static int setRelic(CommandContext<ServerCommandSource> ctx) {
+        String playerName = StringArgumentType.getString(ctx, "player");
+        String relicName = StringArgumentType.getString(ctx, "relic");
+
+        ServerCommandSource source = ctx.getSource();
+        ServerPlayerEntity target = source.getServer().getPlayerManager().getPlayer(playerName);
+
+        if (target == null) {
+            source.sendError(Text.literal("Jogador não encontrado: " + playerName));
+            return 0;
         }
-        source.sendError(Text.literal("Relíquia desconhecida. Opções: " + String.join(", ", names())));
-        return 0;
-    }
 
-    private static int randomRelic(ServerCommandSource source) throws CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        RelicItem relic = ModItems.RELICS.get(RANDOM.nextInt(ModItems.RELICS.size()));
-        RelicData.changeRelic(player, relic);
-        source.sendFeedback(() -> Text.literal("Sua relíquia agora é: ").append(relic.getName()), false);
+        Item relicItem = getRelicByName(relicName);
+        if (relicItem == null) {
+            source.sendError(Text.literal("Relíquia inválida: " + relicName));
+            return 0;
+        }
+
+        RelicData.changeRelic(target, (RelicItem) relicItem);
+        source.sendFeedback(() -> Text.literal("Relíquia de " + playerName + " definida para " + relicName), true);
+
         return 1;
     }
 
-    private static int setEnergy(ServerCommandSource source, int value) throws CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        EnergyData.set(player, value);
-        source.sendFeedback(() -> Text.literal("Energia definida para " + value), false);
+    private static int randomRelic(CommandContext<ServerCommandSource> ctx) {
+        ServerCommandSource source = ctx.getSource();
+        ServerPlayerEntity player = source.getPlayer();
+
+        if (player == null) {
+            source.sendError(Text.literal("Apenas jogadores podem usar este comando."));
+            return 0;
+        }
+
+        Random random = new Random();
+        String relicName = AVAILABLE_RELICS.get(random.nextInt(AVAILABLE_RELICS.size()));
+        Item relicItem = getRelicByName(relicName);
+
+        RelicData.changeRelic(player, (RelicItem) relicItem);
+        source.sendFeedback(() -> Text.literal("Sua relíquia foi trocada para: " + relicName), true);
+
         return 1;
     }
 
-    private static int getEnergy(ServerCommandSource source) throws CommandSyntaxException {
-        ServerPlayerEntity player = source.getPlayerOrThrow();
-        int v = EnergyData.get(player);
-        source.sendFeedback(() -> Text.literal("Sua energia: " + v), false);
-        return v;
+    private static int listRelics(CommandContext<ServerCommandSource> ctx) {
+        ServerCommandSource source = ctx.getSource();
+        StringBuilder sb = new StringBuilder("Relíquias disponíveis: ");
+        sb.append(String.join(", ", AVAILABLE_RELICS));
+        source.sendFeedback(() -> Text.literal(sb.toString()), false);
+        return 1;
+    }
+
+    private static Item getRelicByName(String name) {
+        return switch (name.toLowerCase()) {
+            case "void" -> Relics.VOID;
+            case "shadow" -> Relics.SHADOW_NEW;
+            default -> null;
+        };
+    }
+
+    private static CompletableFuture<Suggestions> suggestPlayers(CommandContext<ServerCommandSource> ctx, SuggestionsBuilder builder) {
+        ServerCommandSource source = ctx.getSource();
+        for (ServerPlayerEntity player : source.getServer().getPlayerManager().getPlayerList()) {
+            builder.suggest(player.getName().getString());
+        }
+        return builder.buildFuture();
+    }
+
+    private static CompletableFuture<Suggestions> suggestRelics(CommandContext<ServerCommandSource> ctx, SuggestionsBuilder builder) {
+        for (String relic : AVAILABLE_RELICS) {
+            builder.suggest(relic);
+        }
+        return builder.buildFuture();
     }
 }
