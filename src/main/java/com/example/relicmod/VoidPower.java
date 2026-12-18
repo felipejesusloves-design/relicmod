@@ -168,7 +168,7 @@ public class VoidPower extends RelicItem {
 
         if (heartsGained > 0) {
             addAbsorptionHearts(playerId, heartsGained);
-            ServerWorld world = (ServerWorld) player.getWorld();
+            ServerWorld world = player.getEntityWorld();
             world.spawnParticles(ParticleTypes.SOUL_FIRE_FLAME,
                     player.getX(), player.getY() + 1, player.getZ(), 10, 0.3, 0.3, 0.3, 0.05);
         }
@@ -207,7 +207,7 @@ public class VoidPower extends RelicItem {
         if (lastTime != null && (now - lastTime) < DRAIN_COOLDOWN) return;
         LAST_DRAIN_TIME.put(playerId, now);
 
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
         double range = 3.0;
         Vec3d playerPos = new Vec3d(player.getX(), player.getY(), player.getZ());
 
