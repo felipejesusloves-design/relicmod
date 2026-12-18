@@ -133,7 +133,7 @@ public class ShadowPower extends RelicItem {
         Random rand = new Random();
         int playerDirection = rand.nextInt(4);
 
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
         for (int i = 0; i < 4; i++) {
             if (i == playerDirection) continue;
             Vec3d clonePos = pos.add(directions[i].multiply(2));
@@ -149,7 +149,7 @@ public class ShadowPower extends RelicItem {
         if (!ACTIVE_CLONES.containsKey(playerId)) return;
 
         List<CloneData> clones = ACTIVE_CLONES.get(playerId);
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
 
         clones.removeIf(clone -> {
             clone.remainingTicks--;
@@ -180,7 +180,7 @@ public class ShadowPower extends RelicItem {
         proj.remainingTicks--;
         Vec3d newPos = proj.currentPosition.add(proj.direction.multiply(1.5));
 
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
         BlockPos blockPos = new BlockPos((int) newPos.x, (int) newPos.y, (int) newPos.z);
         if (world.getBlockState(blockPos).isSolidBlock(world, blockPos)) {
             activateDash(player, world, proj);
