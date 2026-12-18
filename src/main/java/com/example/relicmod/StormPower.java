@@ -25,7 +25,7 @@ public class StormPower extends RelicItem {
     @Override
     public void applyPassive(ServerPlayerEntity player, int energy) {
         UUID playerId = player.getUuid();
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
 
         if (world.random.nextInt(10) == 0) {
             double offsetX = (world.random.nextDouble() - 0.5) * 1.5;
