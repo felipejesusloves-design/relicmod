@@ -29,7 +29,7 @@ public class GlacialPower extends RelicItem {
     @Override
     public void applyPassive(ServerPlayerEntity player, int energy) {
         UUID playerId = player.getUuid();
-        ServerWorld world = (ServerWorld) player.getWorld();
+        ServerWorld world = player.getEntityWorld();
 
         if (world.random.nextInt(5) == 0) {
             double offsetX = (world.random.nextDouble() - 0.5) * 2;
