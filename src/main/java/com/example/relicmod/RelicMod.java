@@ -16,7 +16,6 @@ public class RelicMod implements ModInitializer {
         VoidPower.registerDeathListener();
         RelicData.init();
         ModEffects.init();
-        ModDamage.init();
         RelicCommand.register();
 
         PayloadTypeRegistry.playC2S().register(UseAbilityPayload.ID, UseAbilityPayload.CODEC);
@@ -25,7 +24,8 @@ public class RelicMod implements ModInitializer {
 
         ServerPlayNetworking.registerGlobalReceiver(UseAbilityPayload.ID, (payload, context) -> {
             ServerPlayerEntity player = context.player();
-            if (payload.isUltimate()) {
+            // Verificar o campo/método correto do payload
+            if (payload.ultimate()) {
                 RelicData.useUltimate(player);
             } else {
                 RelicData.useStandard(player);
